@@ -7,6 +7,20 @@ pub struct Fs {
     pub size: u64,
     pub is_dir: bool,
 }
+
+pub async fn resolve_inside_path(base_dir: &Path, relative_path: &str) -> io::Result<PathBuf> {
+    let sub = base_dir.join(relative_path);
+    let target = tokio::fs::canonicalize(sub).await?;
+
+    if !target.starts_with(base_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Access denied",
+        ));
+    }
+    Ok(target)
+}
+
 pub async fn dir_walk(dir: &Path) -> io::Result<Vec<Fs>> {
     let mut all_in_dir: Vec<Fs> = Vec::new();
 

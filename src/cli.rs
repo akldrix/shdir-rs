@@ -25,7 +25,7 @@ pub struct Args {
     pub port: u16,
 }
 
-fn make_qr(args: &Args, local_ip: &str) {
+pub fn make_qr(args: &Args, local_ip: &str) {
     let protocol = if args.https { "https" } else { "http" };
     let url = format!("{}://{}:{}", protocol, local_ip, args.port);
 
