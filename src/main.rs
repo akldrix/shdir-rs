@@ -1,5 +1,6 @@
 mod cli;
 mod colors;
+mod database;
 mod security;
 mod server;
 mod state;
@@ -22,6 +23,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::Parser;
+use directories::ProjectDirs;
 use local_ip_address::local_ip;
 use minijinja::{Environment, path_loader};
 use std::error::Error;
@@ -55,15 +57,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Could not set default provider");
+
+    let project_dirs = ProjectDirs::from("com", "shdir", "Shdir")
+        .ok_or("Cannot determine application data directory")?;
+
+    let data_dir = project_dirs.data_local_dir();
+
+    std::fs::create_dir_all(data_dir)?;
+
+    let db_path = data_dir.join("shdir.sqlite3");
+    let db = database::connect(&db_path).await?;
+    database::migrate(&db).await?;
+
+    tracing::info!(
+        database = %db_path.display(),
+        "Database initialized"
+    );
+
     let mut env = Environment::new();
     let template_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
     let static_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("static");
     env.set_loader(path_loader(template_dir));
+
     let args = Args::parse();
     let auth_flag = args.auth || args.code.is_some();
     let auth = AuthConfig::new(auth_flag, args.code.clone());
     let https_enabled = args.https;
-    let port = args.port.clone();
+    let port = args.port;
+
     let base_dir = args
         .dir
         .clone()
@@ -76,6 +97,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         base_dir,
         auth,
         args,
+        db,
     });
     let trace_layer = TraceLayer::new_for_http()
         .make_span_with(|request: &Request<Body>| {

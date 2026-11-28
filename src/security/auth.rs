@@ -30,6 +30,7 @@ pub fn constant_time_eq(l: &str, r: &str) -> bool {
 impl AuthConfig {
     pub fn new(auth_flag: bool, code: Option<String>) -> Self {
         if let Some(code) = code {
+            print!("\n{BLUE}Auth code: {code}{RESET}\n");
             Self {
                 is_enabled: true,
                 server_code: Some(code),

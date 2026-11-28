@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use axum::response::Html;
 use minijinja::Environment;
+use sqlx::SqlitePool;
 use std::{path::PathBuf, sync::Arc};
 
 use crate::{cli::Args, security::AuthConfig};
@@ -10,6 +11,7 @@ pub struct AppState {
     pub base_dir: PathBuf,
     pub auth: AuthConfig,
     pub args: Args,
+    pub db: SqlitePool,
 }
 impl AppState {
     pub fn render<S: serde::Serialize>(
