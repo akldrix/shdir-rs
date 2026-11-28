@@ -7,10 +7,13 @@ use crate::cli::Args;
 use crate::cli::make_qr;
 use crate::security::AuthConfig;
 use crate::security::auth::login;
+use crate::security::https;
 use crate::security::middleware::require_auth;
+use crate::server::files::MAX_UPLOAD_SIZE;
 use crate::server::files::get_subpath_page;
-use crate::server::files::{get_login_page, get_main_page, upload_files};
+use crate::server::files::{get_login_page, get_main_page, upload_root, upload_subpath};
 use crate::state::{AppState, SharedState};
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::{
     Router,
@@ -48,6 +51,10 @@ fn get_ip() -> String {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     init_logging();
+
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("Could not set default provider");
     let mut env = Environment::new();
     let template_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
     let static_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("static");
@@ -55,11 +62,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
     let auth_flag = args.auth || args.code.is_some();
     let auth = AuthConfig::new(auth_flag, args.code.clone());
+    let https_enabled = args.https;
     let port = args.port.clone();
     let base_dir = args
         .dir
         .clone()
         .map_or_else(|| std::env::current_dir(), Ok)?;
+
+    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
 
     let state = SharedState::new(AppState {
         env,
@@ -91,14 +101,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
     make_qr(&state.args, &get_ip());
     let app = Router::new()
         .route("/login", get(get_login_page).post(login))
-        .route("/", get(get_main_page).post(upload_files))
-        .route("/{*subpath}", get(get_subpath_page).post(upload_files))
+        .route("/", get(get_main_page).post(upload_root))
+        .route("/{*subpath}", get(get_subpath_page).post(upload_subpath))
         .nest_service("/static", ServeDir::new(static_dir))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_SIZE))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .layer(trace_layer)
         .with_state(state);
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
-    axum::serve(listener, app).await?;
+
+    if https_enabled {
+        let tls_config = https::create_temp_tls_config(&get_ip()).await?;
+
+        axum_server::bind_rustls(addr, tls_config)
+            .serve(app.into_make_service())
+            .await?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        axum::serve(listener, app).await?;
+    }
 
     Ok(())
 }

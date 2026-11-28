@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Multipart, OriginalUri, Path, Query, State},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
@@ -12,7 +12,7 @@ use std::{
     io::{self, Write},
     path::{Path as FsPath, PathBuf},
 };
-use tokio::{fs as tokio_fs, sync::mpsc};
+use tokio::{fs as tokio_fs, io::AsyncWriteExt, sync::mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::ReaderStream;
 
@@ -24,6 +24,9 @@ use crate::{
     state::SharedState,
 };
 use serde::{Deserialize, Serialize};
+
+pub const MAX_UPLOAD_SIZE: usize = 10 * 1024 * 1024 * 1024;
+const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub struct FileQuery {
@@ -69,6 +72,7 @@ impl Write for ChannelWriter {
 }
 
 type HandlerResult = Result<Response, (StatusCode, String)>;
+type UploadResult = Result<Redirect, (StatusCode, String)>;
 
 fn map_io_error(err: io::Error) -> (StatusCode, String) {
     let status = match err.kind() {
@@ -112,8 +116,109 @@ pub async fn get_subpath_page(
     handle_files_request(state, subpath, query).await
 }
 
-pub async fn upload_files() {
-    todo!()
+pub async fn upload_root(
+    State(state): State<SharedState>,
+    OriginalUri(uri): OriginalUri,
+    multipart: Multipart,
+) -> UploadResult {
+    upload_to_directory(state, String::new(), uri.path().to_string(), multipart).await
+}
+
+pub async fn upload_subpath(
+    State(state): State<SharedState>,
+    Path(subpath): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    multipart: Multipart,
+) -> UploadResult {
+    upload_to_directory(state, subpath, uri.path().to_string(), multipart).await
+}
+
+async fn upload_to_directory(
+    state: SharedState,
+    subpath: String,
+    return_to: String,
+    mut multipart: Multipart,
+) -> UploadResult {
+    if state.args.no_upload {
+        return Err((StatusCode::FORBIDDEN, "File uploads are disabled".into()));
+    }
+    let target_dir = resolve_inside_path(&state.base_dir, &subpath)
+        .await
+        .map_err(map_io_error)?;
+    let mut uploaded = 0usize;
+
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?
+    {
+        if field.name() != Some("files") {
+            continue;
+        }
+        let filename = field
+            .file_name()
+            .ok_or((StatusCode::BAD_REQUEST, "Missing filename".to_string()))?
+            .to_string();
+        if filename.is_empty()
+            || filename == "."
+            || filename == ".."
+            || filename.contains("/")
+            || filename.contains("\\")
+            || filename.chars().any(char::is_control)
+        {
+            return Err((StatusCode::BAD_REQUEST, "Invalid fiilename".into()));
+        }
+        let destination = target_dir.join(&filename);
+
+        let temp = tempfile::Builder::new()
+            .prefix(".shdir-upload-")
+            .tempfile_in(&target_dir)
+            .map_err(map_io_error)?;
+
+        let std_file = temp.reopen().map_err(map_io_error)?;
+
+        let mut output = tokio::fs::File::from_std(std_file);
+        let mut file_size = 0u64;
+
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?
+        {
+            file_size = file_size
+                .checked_add(chunk.len() as u64)
+                .ok_or((StatusCode::PAYLOAD_TOO_LARGE, "File is too large".into()))?;
+
+            if file_size > MAX_FILE_SIZE {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "File exceeds upload limit".into(),
+                ));
+            }
+            output.write_all(&chunk).await.map_err(map_io_error)?;
+        }
+        output.flush().await.map_err(map_io_error)?;
+        drop(output);
+
+        temp.persist(&destination)
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.error.to_string()))?;
+        uploaded += 1;
+        tracing::info!(
+            filename = %filename,
+            size = file_size,
+            "File uploaded"
+        );
+    }
+    if uploaded == 0 {
+        return Err((StatusCode::BAD_REQUEST, "No files were uploaded".into()));
+    }
+
+    tracing::info!(
+        count = uploaded,
+        directory = %target_dir.display(),
+        "Upload completed"
+    );
+    Ok(Redirect::to(&return_to))
 }
 
 async fn handle_files_request(
