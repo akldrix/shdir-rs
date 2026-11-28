@@ -1,4 +1,6 @@
+use crate::colors::{BLUE, RESET};
 use crate::security::COOKIE_NAME;
+use crate::state::SharedState;
 use axum::{
     extract::{Form, State},
     http::StatusCode,
@@ -9,8 +11,6 @@ use minijinja::context;
 use rand::Rng;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
-
-use crate::state::SharedState;
 
 #[derive(Clone)]
 pub struct AuthConfig {
@@ -36,6 +36,7 @@ impl AuthConfig {
             }
         } else if auth_flag {
             let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+            print!("\n{BLUE}Auth code: {code}{RESET}\n");
 
             Self {
                 is_enabled: true,

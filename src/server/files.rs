@@ -1,17 +1,27 @@
-use std::path::Path as StdPath;
-
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::CookieJar;
 use minijinja::context;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use std::path::Path as StdPath;
+use std::{
+    io::{self, Write},
+    path::{Path as FsPath, PathBuf},
+};
+use tokio::{fs as tokio_fs, sync::mpsc};
+use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::io::ReaderStream;
 
-use crate::state::SharedState;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
 use crate::{
     security::COOKIE_NAME,
     server::filesystem::{dir_walk, resolve_inside_path},
+    state::SharedState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,11 +42,44 @@ pub struct FileEntry {
     path: String,
     ext: String,
 }
+struct ZipSource {
+    disk_path: PathBuf,
+    entry_name: String,
+    is_dir: bool,
+}
 
-pub async fn get_login_page(
-    State(state): State<SharedState>,
-    jar: CookieJar,
-) -> Result<Response, (StatusCode, String)> {
+struct ChannelWriter {
+    sender: mpsc::Sender<Result<Vec<u8>, io::Error>>,
+}
+
+impl Write for ChannelWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        self.sender
+            .blocking_send(Ok(buf.to_vec()))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected"))?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+type HandlerResult = Result<Response, (StatusCode, String)>;
+
+fn map_io_error(err: io::Error) -> (StatusCode, String) {
+    let status = match err.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => StatusCode::NOT_FOUND,
+        io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, err.to_string())
+}
+
+pub async fn get_login_page(State(state): State<SharedState>, jar: CookieJar) -> HandlerResult {
     if !state.auth.is_enabled() {
         return Ok(Redirect::to("/").into_response());
     }
@@ -57,63 +100,58 @@ pub async fn get_login_page(
 pub async fn get_main_page(
     State(state): State<SharedState>,
     Query(query): Query<FileQuery>,
-) -> Result<Response, (StatusCode, String)> {
-    render_directory(state, String::new()).await
+) -> HandlerResult {
+    handle_files_request(state, String::new(), query).await
 }
 
 pub async fn get_subpath_page(
     State(state): State<SharedState>,
     Path(subpath): Path<String>,
     Query(query): Query<FileQuery>,
-) -> Result<Response, (StatusCode, String)> {
-    render_directory(state, subpath).await
+) -> HandlerResult {
+    handle_files_request(state, subpath, query).await
 }
 
-pub async fn get_dir_page(
+pub async fn upload_files() {
+    todo!()
+}
+
+async fn handle_files_request(
     state: SharedState,
     subpath: String,
     query: FileQuery,
-) -> Result<Response, (StatusCode, String)> {
-    let target_path = resolve_inside_path(&state.base_dir, &subpath)
-        .await
-        .map_err(|err| {
-            let status = match err.kind() {
-                std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            (status, err.to_string())
-        })?;
-    if !target_path.is_dir() {
-        return Err((StatusCode::NOT_FOUND, "Directory not found".to_string()));
+) -> HandlerResult {
+    if let Some(zip_path) = query.zip {
+        return download_directory_zip(&state, &zip_path).await;
     }
 
-    let items = dir_walk(&target_path)
+    if let Some(media_path) = query.media {
+        let target = resolve_inside_path(&state.base_dir, &media_path)
+            .await
+            .map_err(map_io_error)?;
+        if !target.is_file() {
+            return Err((StatusCode::NOT_FOUND, "File not found".into()));
+        }
+        return file_stream(target, true).await;
+    }
+    let target_path = resolve_inside_path(&state.base_dir, &subpath)
         .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+        .map_err(map_io_error)?;
 
-    todo!()
-}
-pub async fn upload_files() {
-    todo!()
+    if target_path.is_file() {
+        return file_stream(target_path, false).await;
+    }
+    if !target_path.is_dir() {
+        return Err((StatusCode::NOT_FOUND, "Directory not found".into()));
+    }
+    render_directory(state, subpath, target_path).await
 }
 
 async fn render_directory(
     state: SharedState,
     subpath: String,
-) -> Result<Response, (StatusCode, String)> {
-    let target_path = resolve_inside_path(&state.base_dir, &subpath)
-        .await
-        .map_err(|err| {
-            let status = match err.kind() {
-                std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-
-            (status, err.to_string())
-        })?;
-
+    target_path: PathBuf,
+) -> HandlerResult {
     if target_path.is_file() {
         return Err((
             StatusCode::NOT_IMPLEMENTED,
@@ -146,7 +184,7 @@ async fn render_directory(
         } else {
             let ext = StdPath::new(&item.name)
                 .extension()
-                .map(|ext| format!(".{}", ext.to_string_lossy()))
+                .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
                 .unwrap_or_default();
 
             files.push(FileEntry {
@@ -186,4 +224,188 @@ async fn render_directory(
     )?;
 
     Ok(html.into_response())
+}
+
+async fn file_stream(path: PathBuf, inline: bool) -> HandlerResult {
+    let file = tokio_fs::File::open(&path).await.map_err(map_io_error)?;
+    let metadata = file.metadata().await.map_err(map_io_error)?;
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download");
+
+    let disposition = make_disposition(if inline { "inline" } else { "attachment" }, filename)?;
+    let content_type = if inline {
+        mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    let stream = ReaderStream::with_capacity(file, 64 * 1024);
+
+    let mut response = Response::new(Body::from_stream(stream));
+
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+    );
+
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, disposition);
+
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&metadata.len().to_string())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+    );
+
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    Ok(response)
+}
+
+fn make_disposition(kind: &str, filename: &str) -> Result<HeaderValue, (StatusCode, String)> {
+    let fallback: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+
+    let encoded = utf8_percent_encode(filename, NON_ALPHANUMERIC);
+    let value = format!("{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}");
+    HeaderValue::from_str(&value).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn collect_zip_sources(root: &FsPath) -> io::Result<Vec<ZipSource>> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+
+    while let Some(current_dir) = pending.pop() {
+        let mut reader = tokio_fs::read_dir(&current_dir).await?;
+
+        while let Some(entry) = reader.next_entry().await? {
+            let file_type = entry.file_type().await?;
+
+            if file_type.is_symlink() {
+                continue;
+            }
+
+            let path = entry.path();
+
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| io::Error::other("Invalid archive path"))?;
+            let mut entry_name = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+
+            if file_type.is_dir() {
+                entry_name.push('/');
+
+                entries.push(ZipSource {
+                    disk_path: path.clone(),
+                    entry_name,
+                    is_dir: true,
+                });
+
+                pending.push(path);
+            } else if file_type.is_file() {
+                entries.push(ZipSource {
+                    disk_path: path,
+                    entry_name,
+                    is_dir: false,
+                });
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.entry_name.cmp(&b.entry_name));
+    Ok(entries)
+}
+
+fn create_zip(
+    entries: Vec<ZipSource>,
+    output: ChannelWriter,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut archive = ZipWriter::new_stream(output);
+
+    for entry in entries {
+        if entry.is_dir {
+            archive.add_directory(
+                entry.entry_name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )?;
+        } else {
+            archive.start_file(
+                entry.entry_name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )?;
+            let mut file = std::fs::File::open(&entry.disk_path)?;
+            std::io::copy(&mut file, &mut archive)?;
+        }
+    }
+    archive.finish()?;
+    Ok(())
+}
+
+async fn download_directory_zip(state: &SharedState, relative_path: &str) -> HandlerResult {
+    let target = resolve_inside_path(&state.base_dir, relative_path)
+        .await
+        .map_err(map_io_error)?;
+
+    if !target.is_dir() {
+        return Err((StatusCode::NOT_FOUND, "Directory not found".into()));
+    }
+    let entries = collect_zip_sources(&target).await.map_err(map_io_error)?;
+
+    let archive_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "root".to_string());
+
+    let disposition = make_disposition("attachment", &format!("{archive_name}.zip"))?;
+
+    let (tx, rx) = mpsc::channel(16);
+
+    let error_tx = tx.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let result = create_zip(entries, ChannelWriter { sender: tx });
+
+        if let Err(err) = result {
+            let _ = error_tx.blocking_send(Err(io::Error::other(err.to_string())));
+        }
+    });
+
+    let stream = ReceiverStream::new(rx);
+
+    let mut response = Response::new(Body::from_stream(stream));
+
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+
+    response
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, disposition);
+
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+
+    Ok(response)
 }

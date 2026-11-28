@@ -1,4 +1,4 @@
-use crate::colors::{GREEN, RESET, UNDERLINE};
+use crate::colors::{CYAN, RESET, UNDERLINED_CYAN};
 use clap::Parser;
 use qrcode::{Color, QrCode};
 use std::path::PathBuf;
@@ -29,15 +29,23 @@ pub fn make_qr(args: &Args, local_ip: &str) {
     let protocol = if args.https { "https" } else { "http" };
     let url = format!("{}://{}:{}", protocol, local_ip, args.port);
 
-    println!("\n{UNDERLINE}{GREEN} Copy Link: {url}/ {RESET}\n\n");
+    println!("\n{CYAN}Copy Link:{RESET} {UNDERLINED_CYAN}{url}/{RESET}\n\n");
 
     let qr = QrCode::new(url.as_bytes()).unwrap();
     let black_block = "  ";
     let white_block = "\x1b[7m  \x1b[0m";
     let indent = "  ";
+    let border_size = 2;
 
     let width = qr.width();
     let colors = qr.to_colors();
+
+    let horizontal_border = white_block.repeat(width + border_size * 2);
+    let side_border = white_block.repeat(border_size);
+
+    for _ in 0..border_size {
+        println!("{}{}", indent, horizontal_border);
+    }
 
     for row in colors.chunks(width) {
         let line: String = row
@@ -50,6 +58,12 @@ pub fn make_qr(args: &Args, local_ip: &str) {
                 }
             })
             .collect();
-        println!("{}{}", indent, line);
+        println!("{}{}{}{}", indent, side_border, line, side_border);
     }
+
+    for _ in 0..border_size {
+        println!("{}{}", indent, horizontal_border);
+    }
+
+    print!("\n\n");
 }
