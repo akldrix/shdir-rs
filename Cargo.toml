@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+minijinja = { version = "2", features = ["loader", "builtins"] }
+serde = { version = "1.0", features = ["derive"] }
 subtle = "2.6"
 rcgen = "0.13"
 tower-http = { version = "0.6", features = ["fs", "trace"] }
@@ -15,8 +17,6 @@ axum = { version = "0.8", features = ["multipart"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 tokio = { version = "1", features = ["full"] }
-minijinja = "2.5"
-serde = { version = "1.0", features = ["derive"] }
 local-ip-address = "0.6"
 rustls = { version = "0.23", features = ["ring"] }
 rand = "0.8"
@@ -37,3 +37,4 @@ sqlx = { version = "0.8.6", default-features = false, features = [
   "migrate",
   "macros",
 ] }
+rust-embed = { version = "8.14.0", features = ["debug-embed"] }

@@ -1,6 +1,7 @@
 mod cli;
 mod colors;
 mod database;
+mod embedded;
 mod security;
 mod server;
 mod state;
@@ -10,12 +11,14 @@ use crate::security::AuthConfig;
 use crate::security::auth::login;
 use crate::security::https;
 use crate::security::middleware::require_auth;
+use crate::server::chats;
 use crate::server::files::MAX_UPLOAD_SIZE;
 use crate::server::files::get_subpath_page;
 use crate::server::files::{get_login_page, get_main_page, upload_root, upload_subpath};
 use crate::state::{AppState, SharedState};
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
+use axum::routing::put;
 use axum::{
     Router,
     body::Body,
@@ -79,6 +82,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let static_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("static");
     env.set_loader(path_loader(template_dir));
 
+    env.add_filter("truncate", |value: String, len: usize| -> String {
+        if value.chars().count() <= len {
+            value
+        } else {
+            let truncated: String = value.chars().take(len).collect();
+            format!("{truncated}...")
+        }
+    });
+
     let args = Args::parse();
     let auth_flag = args.auth || args.code.is_some();
     let auth = AuthConfig::new(auth_flag, args.code.clone());
@@ -125,6 +137,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/login", get(get_login_page).post(login))
         .route("/", get(get_main_page).post(upload_root))
         .route("/{*subpath}", get(get_subpath_page).post(upload_subpath))
+        .route("/chat", get(chats::get_chats).post(chats::create_chat))
+        .route(
+            "/chat/{chat_id}",
+            get(chats::get_chats_messages)
+                .post(chats::send_message)
+                .delete(chats::delete_chat),
+        )
+        .route(
+            "/chat/{chat_id}/messages/{message_id}",
+            put(chats::update_message).delete(chats::delete_message),
+        )
         .nest_service("/static", ServeDir::new(static_dir))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_SIZE))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
