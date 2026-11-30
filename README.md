@@ -85,8 +85,8 @@ The server listens on port `8000` by default. It is intended for use on a truste
 Clone the repository:
 
 ```bash
-git clone https://github.com/akldrix/shdir.git
-cd shdir
+git clone https://github.com/akldrix/shdir-rs
+cd shdir-rs
 ```
 
 Build the optimized executable:
