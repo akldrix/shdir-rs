@@ -7,10 +7,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 
-use crate::{
-    database::models::{Chat, Message},
-    server::chats,
-};
+use crate::database::models::{Chat, Message};
 static MIGRATOR: Migrator = sqlx::migrate!();
 
 pub async fn connect(db_path: &Path) -> Result<SqlitePool, sqlx::Error> {

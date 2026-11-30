@@ -1,5 +1,5 @@
 use axum_server::tls_rustls::RustlsConfig;
-use rcgen::{CertificateParams, CertifiedKey, KeyPair, generate_simple_self_signed};
+use rcgen::{CertificateParams, KeyPair};
 use std::{error::Error, io::Write};
 use tempfile::NamedTempFile;
 use time::{Duration, OffsetDateTime};

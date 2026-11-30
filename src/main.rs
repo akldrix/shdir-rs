@@ -7,6 +7,7 @@ mod server;
 mod state;
 use crate::cli::Args;
 use crate::cli::make_qr;
+use crate::colors::{GREEN, RESET};
 use crate::security::AuthConfig;
 use crate::security::auth::login;
 use crate::security::https;
@@ -96,6 +97,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .dir
         .clone()
         .map_or_else(|| std::env::current_dir(), Ok)?;
+    print!(
+        "\n{GREEN}Serving directory: {}{RESET}\n",
+        base_dir.display()
+    );
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
 

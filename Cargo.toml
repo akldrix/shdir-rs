@@ -3,6 +3,28 @@ name = "shdir"
 version = "0.1.0"
 edition = "2024"
 
+description = "Local network file sharing and messaging server"
+
+license = "AGPL-3.0-only"
+
+repository = "https://github.com/akldrix/shdir-rs"
+readme = "README.md"
+
+keywords = ["file-sharing", "local-network", "axum", "sqlite"]
+
+categories = ["command-line-utilities", "network-programming"]
+
+include = [
+  "src/**",
+  "templates/**",
+  "static/**",
+  "migrations/**",
+  "README.md",
+  "LICENSE",
+  "Cargo.toml",
+  "Cargo.lock",
+]
+
 [dependencies]
 minijinja = { version = "2", features = ["loader", "builtins"] }
 serde = { version = "1.0", features = ["derive"] }
