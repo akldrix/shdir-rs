@@ -108,7 +108,7 @@ pub async fn get_chats_messages(
         "messages.html",
         MessageContext {
             messages: &messages,
-            chat_id: chat_id,
+            chat_id,
         },
     )
 }

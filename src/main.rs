@@ -23,15 +23,13 @@ use axum::{
     Router,
     body::Body,
     http::{Request, Response as HttpResponse},
-    routing::{get, post},
+    routing::get,
 };
 use clap::Parser;
 use directories::ProjectDirs;
 use local_ip_address::local_ip;
-use minijinja::{Environment, path_loader};
 use std::error::Error;
 use std::time::Duration;
-use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 use tracing::Span;
 use tracing_subscriber::EnvFilter;
@@ -77,10 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "Database initialized"
     );
 
-    let mut env = Environment::new();
-    let template_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
-    let static_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("static");
-    env.set_loader(path_loader(template_dir));
+    let mut env = embedded::template_env();
 
     env.add_filter("truncate", |value: String, len: usize| -> String {
         if value.chars().count() <= len {
@@ -148,7 +143,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "/chat/{chat_id}/messages/{message_id}",
             put(chats::update_message).delete(chats::delete_message),
         )
-        .nest_service("/static", ServeDir::new(static_dir))
+        .route("/static/{*path}", get(embedded::serve_static))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_SIZE))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .layer(trace_layer)
